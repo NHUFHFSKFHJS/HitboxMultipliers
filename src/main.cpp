@@ -2,6 +2,7 @@
 #include <Geode/Geode.hpp>
 #include <Geode/modify/GameObject.hpp>
 #include <Geode/modify/GJBaseGameLayer.hpp>
+#include <Geode/binding/OBB2D.hpp>
 #include <Geode/ui/Popup.hpp>
 #include <Geode/ui/TextInput.hpp>
 #include <algorithm>
@@ -13,6 +14,33 @@
 using namespace geode::prelude;
 
 namespace {
+thread_local bool readingRect = false;
+struct RectScope {
+    bool previous = readingRect;
+    RectScope() { readingRect = true; }
+    ~RectScope() { readingRect = previous; }
+};
+
+OBB2D* scaleSlopeBox(OBB2D* original, float factor) {
+    if (!original || !std::isfinite(factor) || factor <= 0.f || factor == 1.f)
+        return original;
+    static thread_local OBB2D* copies[16] = {};
+    static thread_local unsigned next = 0;
+    auto& copy = copies[next++ % 16];
+    if (!copy) {
+        copy = OBB2D::create(original->m_center, 1.f, 1.f, 0.f);
+        if (!copy) return original;
+        copy->retain();
+    }
+    auto center = original->m_center;
+    copy->m_center = center;
+    for (size_t i = 0; i < 4; ++i) {
+        copy->m_corners[i] = center + (original->m_corners[i] - center) * factor;
+        copy->m_positions[i] = center + (original->m_positions[i] - center) * factor;
+    }
+    copy->computeAxes();
+    return copy;
+}
 struct Values {
     float player = Mod::get()->getSavedValue<float>("player", 1.f);
     float solid = Mod::get()->getSavedValue<float>("solid", 1.f);
@@ -25,7 +53,8 @@ Values& values() {
 
 bool hazardType(GameObject* object) {
     return object && (object->m_objectType == GameObjectType::Hazard ||
-                      object->m_objectType == GameObjectType::AnimatedHazard);
+                      object->m_objectType == GameObjectType::AnimatedHazard ||
+                      (object->m_objectType == GameObjectType::Slope && object->m_slopeIsHazard));
 }
 
 float rectFactor(GameObject* object) {
@@ -34,6 +63,7 @@ float rectFactor(GameObject* object) {
     if (object == static_cast<GameObject*>(layer->m_player1) ||
         object == static_cast<GameObject*>(layer->m_player2))
         return values().player;
+    if (hazardType(object)) return values().hazard;
     switch (object->m_objectType) {
         case GameObjectType::Solid:
         case GameObjectType::Slope:
@@ -47,6 +77,14 @@ float rectFactor(GameObject* object) {
 // Restore the original radii before returning to the game.
 struct RadiusChanges {
     std::vector<std::pair<GameObject*, float>> saved;
+    void apply(GameObject* object, float factor) {
+        if (!hazardType(object) || object->m_objectRadius <= 0.f) return;
+        auto found = std::find_if(saved.begin(), saved.end(),
+            [object](auto const& entry) { return entry.first == object; });
+        if (found != saved.end()) return;
+        saved.emplace_back(object, object->m_objectRadius);
+        object->m_objectRadius *= factor;
+    }
     ~RadiusChanges() {
         for (auto const& [object, radius] : saved) object->m_objectRadius = radius;
     }
@@ -99,6 +137,24 @@ public:
 }
 
 class $modify(MultiplierLayer, GJBaseGameLayer) {
+    void updateDebugDraw() {
+        RadiusChanges changes;
+        float factor = values().hazard;
+        if (PlayLayer::get() && std::isfinite(factor) && factor > 0.f && factor != 1.f) {
+            // The game's overlay reads radii directly, outside collision checks.
+            int first = std::max(0, m_leftSectionIndex - 1);
+            int last = std::min(static_cast<int>(m_sections.size()), m_rightSectionIndex + 2);
+            for (int x = first; x < last; ++x) {
+                auto sections = m_sections[x];
+                if (!sections) continue;
+                for (auto objects : *sections) {
+                    if (!objects) continue;
+                    for (auto object : *objects) changes.apply(object, factor);
+                }
+            }
+        }
+        GJBaseGameLayer::updateDebugDraw();
+    }
     void collisionCheckObjects(PlayerObject* player, std::vector<GameObject*>* objects, int count, float dt) {
         RadiusChanges changes;
         float factor = values().hazard;
@@ -106,12 +162,7 @@ class $modify(MultiplierLayer, GJBaseGameLayer) {
             int limit = std::min(count, static_cast<int>(objects->size()));
             for (int i = 0; i < limit; ++i) {
                 auto object = (*objects)[i];
-                if (!hazardType(object) || object->m_objectRadius <= 0.f) continue;
-                auto found = std::find_if(changes.saved.begin(), changes.saved.end(),
-                    [object](auto const& entry) { return entry.first == object; });
-                if (found != changes.saved.end()) continue;
-                changes.saved.emplace_back(object, object->m_objectRadius);
-                object->m_objectRadius *= factor;
+                changes.apply(object, factor);
             }
         }
         GJBaseGameLayer::collisionCheckObjects(player, objects, count, dt);
@@ -119,7 +170,32 @@ class $modify(MultiplierLayer, GJBaseGameLayer) {
 };
 
 class $modify(MultiplierObject, GameObject) {
+    OBB2D* getOrientedBox() {
+        if (readingRect || !PlayLayer::get() ||
+            m_objectType != GameObjectType::Slope || !m_slopeIsHazard)
+            return GameObject::getOrientedBox();
+        RectScope scope;
+        auto box = GameObject::getOrientedBox();
+        return scaleSlopeBox(box, values().hazard);
+    }
+    CCRect const& getObjectRect2(float width, float height) {
+        if (readingRect || !PlayLayer::get() ||
+            m_objectType != GameObjectType::Slope || !m_slopeIsHazard)
+            return GameObject::getObjectRect2(width, height);
+        RectScope scope;
+        auto const& rect = GameObject::getObjectRect2(width, height);
+        float factor = values().hazard;
+        if (!std::isfinite(factor) || factor <= 0.f || factor == 1.f) return rect;
+        static thread_local CCRect results[16];
+        static thread_local unsigned index = 0;
+        auto& result = results[index++ % 16];
+        float w = rect.size.width * factor, h = rect.size.height * factor;
+        result = CCRect(rect.getMidX() - w * .5f, rect.getMidY() - h * .5f, w, h);
+        return result;
+    }
     CCRect const& getObjectRect() {
+        if (readingRect) return GameObject::getObjectRect();
+        RectScope scope;
         auto const& rect = GameObject::getObjectRect();
         float factor = rectFactor(this);
         if (!std::isfinite(factor) || factor <= 0.f || factor == 1.f) return rect;
@@ -140,3 +216,4 @@ $execute {
         }
     });
 }
+
