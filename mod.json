@@ -5,7 +5,7 @@
   },
   "id": "local.hitbox-multipliers",
   "name": "Hitbox Multipliers",
-  "version": "v0.1.0",
+  "version": "v0.1.1",
   "developer": "Local",
   "description": "Experimental collision rectangle multipliers.",
   "settings": {
