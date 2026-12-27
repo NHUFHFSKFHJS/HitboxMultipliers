@@ -2,6 +2,7 @@
 #include <Geode/Geode.hpp>
 #include <Geode/modify/GameObject.hpp>
 #include <Geode/modify/GJBaseGameLayer.hpp>
+#include <Geode/modify/PlayerObject.hpp>
 #include <Geode/binding/OBB2D.hpp>
 #include <Geode/ui/Popup.hpp>
 #include <Geode/ui/TextInput.hpp>
@@ -10,6 +11,8 @@
 #include <cstdio>
 #include <cstdlib>
 #include <vector>
+#include <set>
+#include <map>
 
 using namespace geode::prelude;
 
@@ -55,6 +58,16 @@ bool hazardType(GameObject* object) {
     return object && (object->m_objectType == GameObjectType::Hazard ||
                       object->m_objectType == GameObjectType::AnimatedHazard ||
                       (object->m_objectType == GameObjectType::Slope && object->m_slopeIsHazard));
+}
+
+void tracePath(char const* path, GameObject* object, float factor) {
+    if (!object || factor == 1.f) return;
+    static std::map<std::string, std::set<int>> seen;
+    auto& ids = seen[path];
+    if (ids.size() >= 15 || !ids.insert(object->m_objectID).second) return;
+    log::info("[HitboxMultipliers] {} id={} type={} slopeHazard={} radius={} factor={}",
+        path, object->m_objectID, static_cast<int>(object->m_objectType),
+        object->m_slopeIsHazard, object->m_objectRadius, factor);
 }
 
 float rectFactor(GameObject* object) {
@@ -155,36 +168,34 @@ class $modify(MultiplierLayer, GJBaseGameLayer) {
         }
         GJBaseGameLayer::updateDebugDraw();
     }
-    void collisionCheckObjects(PlayerObject* player, std::vector<GameObject*>* objects, int count, float dt) {
+    bool playerCircleCollision(PlayerObject* player, GameObject* object) {
         RadiusChanges changes;
         float factor = values().hazard;
-        if (PlayLayer::get() && objects && std::isfinite(factor) && factor > 0.f && factor != 1.f) {
-            int limit = std::min(count, static_cast<int>(objects->size()));
-            for (int i = 0; i < limit; ++i) {
-                auto object = (*objects)[i];
-                changes.apply(object, factor);
-            }
+        if (PlayLayer::get() && std::isfinite(factor) && factor > 0.f && factor != 1.f) {
+            tracePath("circle", object, factor);
+            changes.apply(object, factor);
         }
-        GJBaseGameLayer::collisionCheckObjects(player, objects, count, dt);
+        return GJBaseGameLayer::playerCircleCollision(player, object);
     }
 };
 
 class $modify(MultiplierObject, GameObject) {
     OBB2D* getOrientedBox() {
-        if (readingRect || !PlayLayer::get() ||
-            m_objectType != GameObjectType::Slope || !m_slopeIsHazard)
+        if (readingRect || !PlayLayer::get())
             return GameObject::getOrientedBox();
         RectScope scope;
         auto box = GameObject::getOrientedBox();
-        return scaleSlopeBox(box, values().hazard);
+        float factor = rectFactor(this);
+        tracePath("box", this, factor);
+        return scaleSlopeBox(box, factor);
     }
     CCRect const& getObjectRect2(float width, float height) {
-        if (readingRect || !PlayLayer::get() ||
-            m_objectType != GameObjectType::Slope || !m_slopeIsHazard)
+        if (readingRect || !PlayLayer::get())
             return GameObject::getObjectRect2(width, height);
         RectScope scope;
         auto const& rect = GameObject::getObjectRect2(width, height);
-        float factor = values().hazard;
+        float factor = rectFactor(this);
+        tracePath("rect", this, factor);
         if (!std::isfinite(factor) || factor <= 0.f || factor == 1.f) return rect;
         static thread_local CCRect results[16];
         static thread_local unsigned index = 0;
@@ -206,6 +217,15 @@ class $modify(MultiplierObject, GameObject) {
         float height = rect.size.height * factor;
         result = CCRect(rect.getMidX() - width * .5f, rect.getMidY() - height * .5f, width, height);
         return result;
+    }
+};
+
+class $modify(MultiplierPlayer, PlayerObject) {
+    OBB2D* getOrientedBox() {
+        if (readingRect || !PlayLayer::get()) return PlayerObject::getOrientedBox();
+        RectScope scope;
+        auto box = PlayerObject::getOrientedBox();
+        return scaleSlopeBox(box, values().player);
     }
 };
 
