@@ -109,6 +109,22 @@ public:
 }
 
 class $modify(MultiplierLayer, GJBaseGameLayer) {
+    bool playerCircleCollision(PlayerObject* player, GameObject* object) {
+        CollisionScope scope(player);
+        if (!object) return GJBaseGameLayer::playerCircleCollision(player, object);
+        auto type = object->getType();
+        if (type != GameObjectType::Hazard && type != GameObjectType::AnimatedHazard)
+            return GJBaseGameLayer::playerCircleCollision(player, object);
+        // Circular hazards use the radius directly, bypassing rectangle getters.
+        struct RadiusScope {
+            GameObject* object;
+            float original;
+            explicit RadiusScope(GameObject* obj, float factor)
+              : object(obj), original(obj->m_objectRadius) { obj->m_objectRadius *= factor; }
+            ~RadiusScope() { object->m_objectRadius = original; }
+        } radius(object, values().hazard);
+        return GJBaseGameLayer::playerCircleCollision(player, object);
+    }
     int checkCollisions(PlayerObject* player, float dt, bool ignoreDamage) {
         CollisionScope scope(player);
         return GJBaseGameLayer::checkCollisions(player, dt, ignoreDamage);
@@ -120,6 +136,19 @@ class $modify(MultiplierLayer, GJBaseGameLayer) {
 };
 
 class $modify(MultiplierObject, GameObject) {
+    CCRect const& getObjectRect2(float width, float height) {
+        if (readingRect || !collisionPlayer)
+            return GameObject::getObjectRect2(width, height);
+        RectScope scope;
+        auto const& rect = GameObject::getObjectRect2(width, height);
+        float factor = multiplier(this);
+        if (factor == 1.f) return rect;
+        static thread_local CCRect results[16];
+        static thread_local unsigned index = 0;
+        auto& result = results[index++ % 16];
+        result = scaled(rect, factor);
+        return result;
+    }
     CCRect getObjectRect(float width, float height) {
         if (readingRect) return GameObject::getObjectRect(width, height);
         RectScope scope;
