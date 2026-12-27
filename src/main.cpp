@@ -1,6 +1,8 @@
 #include <Geode/Geode.hpp>
 #include <Geode/modify/GameObject.hpp>
 #include <Geode/modify/GJBaseGameLayer.hpp>
+#include <Geode/modify/PlayerObject.hpp>
+#include <Geode/binding/OBB2D.hpp>
 #include <Geode/ui/Popup.hpp>
 #include <Geode/ui/TextInput.hpp>
 #include <algorithm>
@@ -60,6 +62,29 @@ CCRect scaled(CCRect r, float factor) {
     r.size.width = w;
     r.size.height = h;
     return r;
+}
+
+OBB2D* scaledBox(OBB2D* original, float factor) {
+    if (!original || !std::isfinite(factor) || factor <= 0.f || factor == 1.f)
+        return original;
+    // Collision code also tests oriented boxes directly. Keep copies so the
+    // game's cached boxes remain untouched between collision checks.
+    static thread_local OBB2D* copies[16] = {};
+    static thread_local unsigned next = 0;
+    auto& copy = copies[next++ % 16];
+    if (!copy) {
+        copy = OBB2D::create(original->m_center, 1.f, 1.f, 0.f);
+        if (!copy) return original;
+        copy->retain();
+    }
+    auto center = original->m_center;
+    copy->m_center = center;
+    for (size_t i = 0; i < 4; ++i) {
+        copy->m_corners[i] = center + (original->m_corners[i] - center) * factor;
+        copy->m_positions[i] = center + (original->m_positions[i] - center) * factor;
+    }
+    copy->computeAxes();
+    return copy;
 }
 
 class HitboxPopup : public Popup {
@@ -136,6 +161,12 @@ class $modify(MultiplierLayer, GJBaseGameLayer) {
 };
 
 class $modify(MultiplierObject, GameObject) {
+    OBB2D* getOrientedBox() {
+        if (readingRect || !collisionPlayer) return GameObject::getOrientedBox();
+        RectScope scope;
+        auto box = GameObject::getOrientedBox();
+        return scaledBox(box, multiplier(this));
+    }
     CCRect const& getObjectRect2(float width, float height) {
         if (readingRect || !collisionPlayer)
             return GameObject::getObjectRect2(width, height);
@@ -167,6 +198,15 @@ class $modify(MultiplierObject, GameObject) {
         auto& result = results[index++ % 16];
         result = scaled(rect, factor);
         return result;
+    }
+};
+
+class $modify(MultiplierPlayer, PlayerObject) {
+    OBB2D* getOrientedBox() {
+        if (readingRect || !collisionPlayer) return PlayerObject::getOrientedBox();
+        RectScope scope;
+        auto box = PlayerObject::getOrientedBox();
+        return scaledBox(box, multiplier(this));
     }
 };
 
