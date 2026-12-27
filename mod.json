@@ -1,0 +1,19 @@
+{
+  "geode": "6.2.0",
+  "gd": {
+    "win": "2.2091"
+  },
+  "id": "local.hitbox-multipliers",
+  "name": "Hitbox Multipliers",
+  "version": "v0.1.0",
+  "developer": "Local",
+  "description": "Experimental collision rectangle multipliers.",
+  "settings": {
+    "open-menu": {
+      "name": "Open hitbox menu",
+      "type": "keybind",
+      "default": "F6",
+      "category": "universal"
+    }
+  }
+}
