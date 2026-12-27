@@ -97,7 +97,6 @@ public:
     }
 };
 }
-}
 
 class $modify(MultiplierLayer, GJBaseGameLayer) {
     void collisionCheckObjects(PlayerObject* player, std::vector<GameObject*>* objects, int count, float dt) {
