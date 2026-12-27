@@ -109,13 +109,6 @@ public:
 }
 
 class $modify(MultiplierLayer, GJBaseGameLayer) {
-    CCRect getObjectRect(GameObject* object, bool forceSize, bool dontCalculate) {
-        if (readingRect || !collisionPlayer)
-            return GJBaseGameLayer::getObjectRect(object, forceSize, dontCalculate);
-        RectScope scope;
-        auto rect = GJBaseGameLayer::getObjectRect(object, forceSize, dontCalculate);
-        return scaled(rect, multiplier(object));
-    }
     int checkCollisions(PlayerObject* player, float dt, bool ignoreDamage) {
         CollisionScope scope(player);
         return GJBaseGameLayer::checkCollisions(player, dt, ignoreDamage);
